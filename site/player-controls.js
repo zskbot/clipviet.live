@@ -2,6 +2,7 @@ const $ = (selector) => document.querySelector(selector);
 const player = $("#featured-player");
 const image = $("#featured-image");
 const playButton = $("#featured-play");
+const playerPlayOverlay = $("#featured-player-play");
 const status = $("#featured-player-status");
 const fallback = $("#featured-player-fallback");
 const settingsToggle = $("#player-settings-toggle");
@@ -184,8 +185,8 @@ function getSource(video) {
   const sourceType = (source) => typeof source === "string" ? source : [source?.type, source?.format, source?.mimeType, source?.mime_type, sourceUrl(source)].filter(Boolean).join(" ");
   const hlsSource = sourceList.find((source) => /hls|mpegurl|m3u8/i.test(sourceType(source)));
   const mp4Source = sourceList.find((source) => /mp4/i.test(sourceType(source)));
-  const hlsUrl = video.hlsUrl || video.hls_url || video.m3u8 || video.m3u8Url || video.m3u8_url || video.hls || (hlsSource && sourceUrl(hlsSource));
-  const mp4Url = video.videoUrl || video.video_url || video.playbackUrl || video.playback_url || video.mp4Url || video.mp4_url || video.playUrl || video.play_url || (mp4Source && sourceUrl(mp4Source));
+  const hlsUrl = video.hlsUrl || video.hls_url || video.m3u8 || video.m3u8Url || video.m3u8_url || video.hls || (hlsSource && sourceUrl(hlsSource)) || sourceList.map(sourceUrl).find((url) => /\.m3u8(?:$|\?)/i.test(url));
+  const mp4Url = video.videoUrl || video.video_url || video.playbackUrl || video.playback_url || video.mp4Url || video.mp4_url || video.playUrl || video.play_url || (mp4Source && sourceUrl(mp4Source)) || sourceList.map(sourceUrl).find((url) => /\.mp4(?:$|\?)/i.test(url));
   const url = hlsUrl || mp4Url;
   if (typeof url !== "string" || !/^https:\/\//i.test(url)) return null;
   return { url, hls: Boolean(hlsUrl), fallbackUrl: video.originalUrl || video.original_url || video.sourceUrl || video.source_url || "" };
@@ -216,8 +217,13 @@ function loadHlsLibrary() {
 function showPlayer() {
   if (player) player.hidden = false;
   if (image) image.hidden = true;
-  if (playButton) playButton.hidden = false;
+  if (playButton) playButton.hidden = true;
+  if (playerPlayOverlay) playerPlayOverlay.hidden = true;
   if (settingsToggle) settingsToggle.disabled = false;
+}
+function showFeaturedPlayOverlay(message) {
+  if (playerPlayOverlay) playerPlayOverlay.hidden = false;
+  if (message) setStatus(message);
 }
 function handlePlayFailure(error) {
   if (playButton) playButton.hidden = false;
@@ -303,10 +309,12 @@ function playFeaturedVideo(video) {
     if (player.canPlayType("application/vnd.apple.mpegurl")) {
       player.src = source.url;
       player.load();
+      attemptPlayback();
       player.addEventListener("loadedmetadata", () => {
         setResolution(player.videoWidth, player.videoHeight);
         resetQualityOptions("Tự động · Safari");
         if (settingsNote) settingsNote.textContent = "Safari iPhone tự chọn chất lượng HLS theo băng thông và khả năng thiết bị. Chế độ chọn độ phân giải thủ công phụ thuộc hỗ trợ của trình duyệt.";
+        showFeaturedPlayOverlay("Luồng HLS đã sẵn sàng. Chạm XEM NGAY hoặc Play trên video.");
         setStatus("Đã nạp luồng HLS.");
         startPlaybackWhenReady();
       }, { once: true });
@@ -315,16 +323,21 @@ function playFeaturedVideo(video) {
     loadHlsLibrary().then((Hls) => {
       if (!Hls.isSupported()) throw new Error("Trình duyệt không hỗ trợ HLS/MSE");
       hlsEngine = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        capLevelToPlayerSize: true,
-        capLevelOnFPSDrop: true,
-        maxBufferLength: 24,
-        maxMaxBufferLength: 48,
-        maxBufferSize: 60 * 1000 * 1000,
-        abrBandWidthFactor: 0.92,
-        abrBandWidthUpFactor: 0.72
-      });
+      enableWorker: true,
+      lowLatencyMode: false,
+      startLevel: -1,
+      capLevelToPlayerSize: false,
+      capLevelOnFPSDrop: true,
+      maxBufferLength: 18,
+      maxMaxBufferLength: 36,
+      maxBufferSize: 32 * 1024 * 1024,
+      backBufferLength: 18,
+      maxBufferHole: 0.15,
+      abrBandWidthFactor: 0.95,
+      abrBandWidthUpFactor: 0.75,
+      manifestLoadingTimeOut: 20000,
+      fragLoadingTimeOut: 25000
+    });
       hlsEngine.on(Hls.Events.MEDIA_ATTACHED, () => hlsEngine.loadSource(source.url));
       hlsEngine.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         const levels = data.levels || hlsEngine.levels;
@@ -369,18 +382,20 @@ function playFeaturedVideo(video) {
 
   player.src = source.url;
   player.load();
+  attemptPlayback();
   player.addEventListener("loadedmetadata", () => {
     const width = player.videoWidth, height = player.videoHeight;
     setResolution(width, height);
     resetQualityOptions(width && height ? "Nguồn gốc · " + height + "p" : "Nguồn đơn");
     if (settingsNote) settingsNote.textContent = "Nguồn MP4 chỉ có một độ phân giải gốc. Muốn chọn Full HD hoặc 4K, nhà cung cấp phải cung cấp luồng tương ứng; không dùng upscale giả.";
-    startPlaybackWhenReady();
+    showFeaturedPlayOverlay("Video đã sẵn sàng. Chạm XEM NGAY hoặc Play trên video.");
   }, { once: true });
 }
 function resetFeaturedPlayer() {
   destroyHls();
   destroyApiVideoPlayer();
   activeVideo = null;
+  if (playerPlayOverlay) playerPlayOverlay.hidden = true;
   if (player) {
     player.pause();
     player.removeAttribute("src");
@@ -409,6 +424,12 @@ function initFeaturedPlayer() {
     if (player.webkitEnterFullscreen && /iPhone|iPod/i.test(navigator.userAgent)) player.webkitEnterFullscreen();
     else if (shell?.requestFullscreen) shell.requestFullscreen().catch(() => setStatus("Không thể mở toàn màn hình trên trình duyệt này."));
   });
+  $("#player-pip")?.addEventListener("click", async () => {
+    try {
+      if (!document.pictureInPictureEnabled || !player?.requestPictureInPicture) throw new Error("Thiết bị chưa hỗ trợ Hình trong hình.");
+      await player.requestPictureInPicture();
+    } catch (error) { setStatus(error.message || "Không thể bật Hình trong hình."); }
+  });
   qualitySelect?.addEventListener("change", () => {
     if (!hlsEngine) return;
     hlsEngine.currentLevel = Number(qualitySelect.value);
@@ -422,19 +443,19 @@ function initFeaturedPlayer() {
       setImageFilter();
     });
   }
-  playButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    if (!activeVideo) return;
-    setStatus("Đang bắt đầu phát video…");
-    attemptPlayback();
+  playerPlayOverlay?.addEventListener("click", () => {
+    const attempt = player?.play();
+    if (attempt && typeof attempt.catch === "function") attempt.catch(handlePlayFailure);
   });
   player.addEventListener("error", onMediaError);
-  player.addEventListener("play", () => { setStatus("Đang khởi tạo phát video…"); });
-  player.addEventListener("pause", () => { if (playButton && activeVideo) playButton.hidden = false; });
-  player.addEventListener("ended", () => { if (playButton) playButton.hidden = false; });
-  player.addEventListener("waiting", () => { if (activeVideo) setStatus("Đang tải dữ liệu video…"); });
-  player.addEventListener("stalled", () => { if (activeVideo) setStatus("Nguồn video đang tạm ngừng gửi dữ liệu. Đang chờ kết nối…"); });
-  player.addEventListener("playing", () => { if (playButton) playButton.hidden = true; setStatus("", false); });
+  player.addEventListener("playing", () => {
+    if (playerPlayOverlay) playerPlayOverlay.hidden = true;
+    setStatus("", false);
+  });
+  player.addEventListener("pause", () => {
+    if (activeVideo && player.readyState >= 2 && !player.ended && playerPlayOverlay) playerPlayOverlay.hidden = false;
+  });
+  player.addEventListener("waiting", () => setStatus("Đang tải dữ liệu video…"));
   player.addEventListener("loadedmetadata", () => setResolution(player.videoWidth, player.videoHeight));
   setImageFilter();
   resetFeaturedPlayer();

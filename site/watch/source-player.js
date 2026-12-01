@@ -8,6 +8,7 @@ const status = $("status");
 const title = $("title");
 const qualitySelect = $("quality");
 const resolutionLabel = $("resolution");
+const playNowButton = $("play-now");
 let data = null;
 let lineIndex = 0;
 let episodeIndex = 0;
@@ -76,7 +77,9 @@ function destroy() {
   selectedQuality = "auto";
   if (watchdog) { clearTimeout(watchdog); watchdog = null; }
   if (hls) { hls.destroy(); hls = null; }
+  video.onpause = null;
   video.pause();
+  if (playNowButton) playNowButton.hidden = true;
   video.removeAttribute("src");
   video.load();
   video.onerror = null;
@@ -115,6 +118,12 @@ function failed(message) {
   const episode = currentEpisode();
   if (isPlaybackAuthorized(data) && episode?.url) { $("external").hidden = false; $("external").href = episode.url; }
 }
+playNowButton?.addEventListener("click", async () => {
+  try { await video.play(); }
+  catch (error) {
+    say(error?.name === "NotAllowedError" ? "Safari yêu cầu chạm trực tiếp nút Play trên video." : "Không thể bắt đầu phát: " + (error.message || "nguồn video chưa sẵn sàng."));
+  }
+});
 function applyQuality() {
   if (!hls) return;
   if (selectedQuality === "auto") hls.currentLevel = -1;
@@ -138,13 +147,14 @@ function play() {
   $("external").hidden = false;
   $("external").href = mediaUrl.href;
   say("Đang tải video trực tiếp từ CDN nguồn…");
-  const isHls = String(episode.type || mediaUrl.pathname).toLowerCase().includes("hls") || /\.m3u8(?:$|\?)/i.test(mediaUrl.href);
+  const isHls = /\.m3u8(?:$|\?)/i.test(mediaUrl.href) || /hls|mpegurl/i.test(String(episode.type || episode.format || episode.mimeType || episode.mime_type || ""));
   let ready = false;
   const markReady = () => {
     if (ready) return;
     ready = true;
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
-    say("Video đã sẵn sàng. Nhấn Play trên trình phát.");
+    say("Video đã sẵn sàng. Chạm XEM NGAY hoặc Play trên trình phát.");
+    if (playNowButton) playNowButton.hidden = false;
   };
   watchdog = setTimeout(() => {
     if (video.readyState < 2 || video.videoWidth === 0) failed("Quá 25 giây chưa nhận được khung hình.");
@@ -152,8 +162,10 @@ function play() {
   video.onloadeddata = markReady;
   video.onplaying = () => {
     markReady();
+    if (playNowButton) playNowButton.hidden = true;
     say("Đang phát · " + (video.videoWidth ? video.videoWidth + "×" + video.videoHeight : "đang nhận hình ảnh"));
   };
+  video.onpause = () => { if (!video.ended && video.readyState >= 2 && playNowButton) playNowButton.hidden = false; };
   video.onerror = () => failed("Trình duyệt không tải được video hoặc segment.");
   if (isHls && video.canPlayType("application/vnd.apple.mpegurl")) {
     video.src = mediaUrl.href;
@@ -165,15 +177,16 @@ function play() {
       enableWorker: true,
       lowLatencyMode: false,
       startLevel: -1,
-      capLevelToPlayerSize: true,
+      capLevelToPlayerSize: false,
       capLevelOnFPSDrop: true,
-      maxBufferLength: 24,
-      maxMaxBufferLength: 48,
-      maxBufferSize: 60 * 1000 * 1000,
-      backBufferLength: 30,
+      abrEwmaDefaultEstimate: 5000000,
+      maxBufferLength: 18,
+      maxMaxBufferLength: 36,
+      maxBufferSize: 32 * 1024 * 1024,
+      backBufferLength: 18,
       maxBufferHole: 0.15,
-      abrBandWidthFactor: 0.92,
-      abrBandWidthUpFactor: 0.72,
+      abrBandWidthFactor: 0.95,
+      abrBandWidthUpFactor: 0.75,
       manifestLoadingTimeOut: 20000,
       fragLoadingTimeOut: 25000
     });
@@ -190,7 +203,8 @@ function play() {
     });
     hls.on(Hls.Events.ERROR, (_event, detail) => {
       if (!detail.fatal) return;
-      if (detail.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      if (detail.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+      else if (detail.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
       else failed("HLS lỗi: " + detail.details + ".");
     });
   } else if (isHls) {

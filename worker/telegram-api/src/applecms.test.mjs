@@ -80,6 +80,16 @@ test("category adapter filters parent categories and keeps leaf categories", asy
   }
 });
 
+test("list adapter exposes only records with approved metadata-only rights", async () => {
+  globalThis.caches = { default: { match: async () => null, put: async () => {} } };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    code: 1, page: 2, pagecount: 47, total: 463, limit: 10,
+    list: [{
+      vod_id: 7,
+      vod_name: "Metadata-only record",
+      vod_pic: "https://img.example/poster.jpg",
+      vod_content: "",
+      vod_blurb: "Fallback",
 test("list adapter respects approved registry pagination and never returns unapproved playback URLs", async () => {
   const originalFetch = globalThis.fetch;
   const originalCaches = globalThis.caches;
@@ -96,24 +106,21 @@ test("list adapter respects approved registry pagination and never returns unapp
       vod_play_url: "Episode$https://cdn.example/index.m3u8"
     }]
   }), { status: 200, headers: { "content-type": "application/json" } });
-  try {
-    const result = await listProviderVideos("souavzy", { page: 1 }, makeEnv([contentApproval]));
-    assert.equal(result.page, 1);
-    assert.equal(result.pageCount, 1);
-    assert.equal(result.limit, 30);
-    assert.equal(result.total, 1);
-    assert.equal(result.items[0].uid, "souavzy:7");
-    assert.equal(result.items[0].description, "Fallback description");
-    assert.deepEqual(result.items[0].lines, []);
-    assert.equal(result.items[0].playbackEnabled, false);
-    assert.equal(result.rightsGate.playbackEnabled, false);
-  } finally {
-    globalThis.fetch = originalFetch;
-    globalThis.caches = originalCaches;
-  }
+  const result = await listProviderVideos("souavzy", { page: 1 }, env);
+  assert.equal(result.page, 1);
+  assert.equal(result.pageCount, 1);
+  assert.equal(result.limit, 30);
+  assert.equal(result.total, 1);
+  assert.equal(result.items[0].uid, "souavzy:7");
+  assert.equal(result.items[0].description, "Fallback");
+  assert.equal(result.items[0].rightsStatus, "APPROVED");
+  assert.deepEqual(result.items[0].rightsPermittedUses, ["metadata_only"]);
+  assert.equal(result.items[0].playbackEnabled, false);
+  assert.deepEqual(result.items[0].lines, []);
+  assert.equal(result.rightsGate.playbackEnabled, false);
 });
 
 test("provider URL is constrained to the approved HTTPS host and path", async () => {
-  const badEnv = { APPLECMS_SOUAVZY_URL: "https://evil.example/api.php/provide/vod/" };
+  const badEnv = { ...env, APPLECMS_SOUAVZY_URL: "https://evil.example/api.php/provide/vod/" };
   await assert.rejects(() => getProviderCategories("souavzy", badEnv), error => error.status === 503);
 });

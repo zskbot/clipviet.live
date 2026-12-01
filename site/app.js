@@ -265,35 +265,38 @@ function render() {
       for (const video of pageItems) {
         const card = document.createElement("article");
         card.className = "video-card";
-        card.innerHTML = '<div class="poster"><img loading="lazy" alt=""><span class="poster-label"></span></div><div class="card-info"><h3></h3><p></p><button class="card-watch" type="button">CHI TIẾT</button></div>';
-        const img = card.querySelector("img");
+        const openButton = document.createElement("button");
+        openButton.type = "button";
+        openButton.className = "video-card-open";
+        openButton.innerHTML = '<div class="poster"><img loading="lazy" decoding="async" alt=""><span class="poster-label"></span></div><div class="card-info"><h3></h3><p></p></div>';
+        const img = openButton.querySelector("img");
         img.src = video.poster || "./poster-fallback.svg";
         img.alt = video.title || "Video";
         img.addEventListener("error", () => { img.src = "./poster-fallback.svg"; }, { once: true });
-        card.querySelector(".poster-label").textContent = video.playbackRightsApproved === true ? "18+" : (video.badgeLabel || video.licenseLabel || "CHỈ XEM");
-        card.querySelector("h3").textContent = video.title || "Video";
-        card.querySelector(".card-info p").textContent = [video.year, video.area, video.categoryName].filter(Boolean).join(" · ");
-        const cardAction = card.querySelector(".card-watch");
-        const cardExpiry = Date.parse(video.rightsExpiresAt || video.licenseExpiresAt || "");
-        const cardHasRights = video.rightsVerified === true && video.rightsStatus === "APPROVED" &&
-          Number.isFinite(cardExpiry) && cardExpiry > Date.now() &&
+        openButton.querySelector(".poster-label").textContent = video.playbackRightsApproved === true ? "18+" : (video.badgeLabel || video.licenseLabel || "CHỈ XEM");
+        openButton.querySelector("h3").textContent = video.title || "Video";
+        openButton.querySelector(".card-info p").textContent = [video.year, video.area, video.categoryName].filter(Boolean).join(" · ");
+        openButton.addEventListener("click", () => openDetail(video));
+        card.append(openButton);
+        const actions = document.createElement("div");
+        actions.className = "video-card-actions";
+        const detailButton = document.createElement("button");
+        detailButton.type = "button";
+        detailButton.className = "video-card-detail";
+        detailButton.textContent = "CHI TIẾT";
+        detailButton.addEventListener("click", () => openDetail(video));
+        actions.append(detailButton);
+        const canWatch = video.apiManaged === true && Boolean(video.sourceId && video.id) &&
           video.playbackEnabled === true && video.playbackRightsApproved === true;
-        const cardSources = [...(Array.isArray(video.sources) ? video.sources : []),
-          ...(Array.isArray(video.playbackSources) ? video.playbackSources : []),
-          ...(Array.isArray(video.playback_sources) ? video.playback_sources : [])];
-        const cardHasHttpsSource = [
-          video.videoUrl, video.video_url, video.hlsUrl, video.hls_url,
-          video.playbackUrl, video.playback_url, ...cardSources.map(source =>
-            typeof source === "string" ? source : source?.url || source?.src || source?.file || "")
-        ].some(url => typeof url === "string" && /^https:\/\//i.test(url));
-        const cardCanPlay = cardHasRights && (cardHasHttpsSource || Boolean(video.playbackEndpoint));
-        cardAction.textContent = cardCanPlay ? "PHÁT VIDEO" : "CHI TIẾT";
-        cardAction.addEventListener("click", () => {
-          if (!cardCanPlay) { openDetail(video); return; }
-          dialog?.close();
-          startVideoPlayback(video);
-          $("#featured-player")?.scrollIntoView({ behavior: "smooth", block: "center" });
-        });
+        if (canWatch) {
+          const watchLink = document.createElement("a");
+          watchLink.className = "video-card-watch";
+          watchLink.href = "./watch/source.html?sourceId=" + encodeURIComponent(video.sourceId) + "&vodId=" + encodeURIComponent(video.id);
+          watchLink.textContent = "XEM ↗";
+          watchLink.setAttribute("aria-label", "Xem video " + (video.title || ""));
+          actions.append(watchLink);
+        }
+        card.append(actions);
         grid.append(card);
       }
       setMenuApiStatus(
@@ -544,7 +547,7 @@ function showCatalogUnavailable(message) {
   if (note) note.textContent = message + " · TRÌNH PHÁT MẪU DÙNG PHIM MỞ CÓ GIẤY PHÉP; KHÔNG MỞ KHÓA APPLECMS.";
 }
 
-const isHttpUrl = (value) => typeof value === "string" && value.startsWith("https://");
+const isHttpUrl = (value) => typeof value === "string" && /^https:\/\//i.test(value);
 
 function setFeaturedVideos(items) {
   if (!featuredRoot) return;

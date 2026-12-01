@@ -1138,6 +1138,23 @@ body.menu-open{overflow:hidden}
   *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 
+/* Accessible card actions: independent detail and watch controls, sharp corners. */
+.video-card{display:flex;flex-direction:column;min-width:0}
+.video-card-open{display:block;width:100%;min-width:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer}
+.video-card-open .poster{position:relative;overflow:hidden}
+.video-card-actions{display:flex;gap:8px;padding:0 12px 12px}
+.video-card-actions button,.video-card-actions a{display:flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:38px;padding:0 8px;border:1px solid #454854;border-radius:0;background:transparent;color:#f4f4f5;text-decoration:none;font:800 10px/1 ui-monospace,monospace;letter-spacing:.08em;cursor:pointer}
+.video-card-actions .video-card-watch{background:#ef3340;border-color:#ef3340;color:#fff}
+.video-card-actions button:hover,.video-card-actions a:hover{border-color:#fff}
+@media(max-width:600px){.video-card-actions{gap:6px;padding:0 8px 8px}.video-card-actions button,.video-card-actions a{min-height:40px;font-size:9px}}
+
+/* ClipViet player v2: explicit play affordance and responsive media stage. */
+.featured-player-play{position:absolute;z-index:5;left:50%;top:50%;transform:translate(-50%,-50%);min-width:150px;min-height:52px;padding:0 20px;border:1px solid #fff;border-radius:0;background:#e62020;color:#fff;font:900 11px/1 ui-monospace,monospace;letter-spacing:1.4px;cursor:pointer;box-shadow:0 8px 28px #0009}
+.featured-player-play[hidden]{display:none!important}.featured-player-play:focus-visible{outline:2px solid #fff;outline-offset:4px}
+.featured-native-player{width:100%;height:100%;max-height:75vh;object-fit:contain;background:#000;display:block}
+.featured-player-shell .live-featured-poster{background:#000;isolation:isolate}.featured-player-status{z-index:6;pointer-events:none}
+.player-play-now{touch-action:manipulation}
+@media(max-width:600px){.featured-player-play{min-width:138px;min-height:48px;font-size:10px}}
 /* Explicit card-level View action; square controls on desktop and iPhone. */
 .video-card{display:block;text-align:left;padding:0;color:inherit;cursor:default}
 .card-info{display:grid;gap:8px}

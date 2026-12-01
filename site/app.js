@@ -17,6 +17,10 @@ const genreRoot = $("#genre-filters");
 const activeFiltersRoot = $("#active-filters");
 const menu = $("#filter-menu");
 const menuToggle = $("#menu-toggle");
+const providerStatusPanel = $("#provider-status-panel");
+const providerStatusList = $("#provider-status-list");
+const providerStatusNote = $("#provider-status-note");
+const providerDiagnosticsButton = $("#provider-diagnostics-run");
 let videos = [];
 let activeCategory = "Tất cả";
 let activeCountry = "";
@@ -74,11 +78,87 @@ function renderCategories(values) {
 }
 
 let requestSequence = 0;
+let catalogRequestController = null;
 let totalPages = 0;
 let totalResults = 0;
 let pageSize = 30;
 const API_BASE = "";
 // Preview-only recovery: keep the original AppleCMS Worker as the sole catalog source.
+
+function renderProviderStatuses(providers) {
+  if (!providerStatusPanel || !providerStatusList) return;
+  providerStatusList.replaceChildren();
+  const labels = {
+    NOT_CONFIGURED: "Chưa cấu hình API",
+    PENDING_RIGHTS: "Chờ phê duyệt quyền",
+    PENDING_CONNECTOR: "Chờ cấu hình connector",
+    APPROVED_NO_CONTENT: "Nguồn được duyệt · chưa có metadata",
+    READY: "Đủ điều kiện metadata",
+    "pending-rights": "Chờ phê duyệt quyền",
+    "not-configured": "Chưa cấu hình API",
+    "api-ok": "API upstream hoạt động",
+    "invalid-config": "Cấu hình API không hợp lệ",
+    "upstream-http-error": "Upstream trả lỗi HTTP",
+    timeout: "Upstream quá thời gian",
+    "invalid-api-response": "Phản hồi không đúng AppleCMS",
+    "upstream-unreachable": "Không kết nối được upstream",
+    "unknown-provider": "Provider không hợp lệ",
+    degraded: "Thiếu dữ liệu catalog",
+    offline: "Nguồn không truy cập được"
+  };
+  for (const provider of providers) {
+    const card = document.createElement("article");
+    card.className = "provider-status-card";
+    const name = document.createElement("strong");
+    name.textContent = provider.name || provider.id || "Provider";
+    const state = document.createElement("span");
+    const rawState = provider.status || provider.diagnostic || provider.state || "UNKNOWN";
+    state.textContent = labels[rawState] || rawState;
+    state.dataset.state = /ERROR|offline|degraded|timeout|unreachable|invalid|http-error/.test(rawState) ? "error" :
+      /PENDING|pending|NOT_CONFIGURED|not-configured/.test(rawState) ? "pending" :
+      /READY|ACTIVE|api-ok/.test(rawState) ? "ready" : "info";
+    const meta = document.createElement("small");
+    if (Number.isFinite(Number(provider.latencyMs))) {
+      const latency = Math.max(0, Math.round(Number(provider.latencyMs)));
+      const details = provider.status === "api-ok"
+        ? [provider.categoryCount + " nhóm", provider.sampleCount + " mẫu"].join(" · ")
+        : (provider.operationalState || "chưa kết nối");
+      meta.textContent = details + " · " + latency + " ms · playback OFF";
+    } else {
+      meta.textContent = provider.operationalState || provider.diagnostic ||
+        (provider.approvedContentCount !== undefined ? provider.approvedContentCount + " video có hồ sơ quyền" : "Chưa kiểm tra upstream");
+    }
+    card.append(name, state, meta);
+    providerStatusList.append(card);
+  }
+  providerStatusPanel.hidden = providers.length === 0;
+}
+async function loadProviderStatuses(runDiagnostics = false) {
+  if (providerDiagnosticsButton) {
+    providerDiagnosticsButton.disabled = true;
+    providerDiagnosticsButton.textContent = runDiagnostics ? "ĐANG KIỂM TRA…" : "KIỂM TRA NGUỒN";
+  }
+  try {
+    const endpoint = runDiagnostics ? "/api/providers/diagnostics" : "/api/providers";
+    const response = await fetch(endpoint, { headers: { Accept: "application/json" }, cache: "no-store" });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || ("Provider API HTTP " + response.status));
+    const providers = Array.isArray(payload.providers) ? payload.providers : Array.isArray(payload.data) ? payload.data : [];
+    renderProviderStatuses(providers);
+    if (providerStatusNote) providerStatusNote.textContent = runDiagnostics
+      ? "Đã chạy probe metadata chỉ đọc ac=list cho từng nguồn. Kết quả chỉ xác nhận API metadata, không xác nhận quyền phân phối hoặc luồng media; playback vẫn OFF."
+      : "5 nguồn AppleCMS là cấu hình tham chiếu. Mỗi nguồn vẫn cần quyền provider và quyền metadata từng video.";
+  } catch (error) {
+    if (providerStatusNote) providerStatusNote.textContent = "Không đọc được trạng thái provider: " + error.message;
+    if (providerStatusPanel) providerStatusPanel.hidden = false;
+  } finally {
+    if (providerDiagnosticsButton) {
+      providerDiagnosticsButton.disabled = false;
+      providerDiagnosticsButton.textContent = "KIỂM TRA NGUỒN";
+    }
+  }
+}
+providerDiagnosticsButton?.addEventListener("click", () => loadProviderStatuses(true));
 
 function setMenuApiStatus(message, state = "info") {
   const status = $("#menu-api-status");
@@ -89,6 +169,9 @@ function setMenuApiStatus(message, state = "info") {
 }
 
 function render() {
+  if (catalogRequestController) catalogRequestController.abort();
+  const controller = new AbortController();
+  catalogRequestController = controller;
   const sequence = ++requestSequence;
   const params = new URLSearchParams({ page: String(currentPage) });
   if (query.trim()) params.set("keyword", query.trim().slice(0, 100));
@@ -100,7 +183,7 @@ function render() {
   empty.hidden = true;
   if (loadingState) { loadingState.hidden = false; loadingState.textContent = "Đang tải danh mục và xác minh quyền hiển thị…"; }
   if (apiErrorState) apiErrorState.hidden = true;
-  fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" })
+  fetch(url, { headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -223,12 +306,13 @@ function render() {
       );
     })
     .catch((error) => {
-      if (sequence !== requestSequence) return;
+      if (sequence !== requestSequence || error?.name === "AbortError") return;
       if (loadingState) loadingState.hidden = true;
       if (apiErrorState) { apiErrorState.hidden = false; apiErrorState.textContent = "Không thể tải danh mục video: " + error.message + ". Hãy thử tải lại sau."; }
       setMenuApiStatus("API DANH MỤC CHƯA KHẢ DỤNG · " + error.message, "error");
       showCatalogUnavailable("API AppleCMS chưa khả dụng: " + error.message + ". Không thay thế bằng catalog khác.");
-    });
+    })
+    .finally(() => { if (sequence === requestSequence && catalogRequestController === controller) catalogRequestController = null; });
 }
 
 function renderPagination(totalPages) {
@@ -376,10 +460,76 @@ function renderFeatured() {
   const startPlayback = () => {
     if (featuredTimer) clearInterval(featuredTimer);
     featuredTimer = null;
-    playFeaturedVideo(video);
+    startVideoPlayback(video);
   };
   $("#featured-watch").onclick = startPlayback;
-  playButton.onclick = startPlayback;
+  // The overlay play button is wired once by player-controls.js. Do not overwrite
+  // its trusted-click handler: doing so reloads the source instead of calling play().
+}
+
+async function startVideoPlayback(video) {
+  const status = $("#featured-player-status");
+  const showStatus = (message) => {
+    if (status) { status.textContent = message; status.hidden = false; }
+  };
+  const expiresAt = Date.parse(video?.rightsExpiresAt || video?.licenseExpiresAt || "");
+  const rightsOk = video?.rightsVerified === true &&
+    video?.rightsStatus === "APPROVED" &&
+    Number.isFinite(expiresAt) && expiresAt > Date.now() &&
+    video?.playbackEnabled === true && video?.playbackRightsApproved === true;
+  if (!rightsOk) {
+    showStatus("Video chưa có quyền phát hợp lệ. ClipViet không mở khóa nguồn đang chờ xét duyệt.");
+    return;
+  }
+
+  try {
+    const currentSources = [
+      ...(Array.isArray(video.sources) ? video.sources : []),
+      ...(Array.isArray(video.playbackSources) ? video.playbackSources : []),
+      ...(Array.isArray(video.playback_sources) ? video.playback_sources : [])
+    ];
+    const hasDirectSource = currentSources.some((source) => {
+      const url = typeof source === "string" ? source : source?.url || source?.src || source?.file || "";
+      return typeof url === "string" && /^https:\/\//i.test(url);
+    }) || [video.videoUrl, video.video_url, video.hlsUrl, video.hls_url, video.playbackUrl, video.playback_url]
+      .some((url) => typeof url === "string" && /^https:\/\//i.test(url));
+
+    let playable = video;
+    if (!hasDirectSource) {
+      const endpoint = video.playbackEndpoint;
+      if (typeof endpoint !== "string" || !endpoint) throw new Error("API chưa cung cấp endpoint phân giải playback cho video này.");
+      const target = new URL(endpoint, location.origin);
+      if (target.origin !== location.origin || !target.pathname.startsWith("/api/")) {
+        throw new Error("Playback endpoint không thuộc API ClipViet hợp lệ.");
+      }
+      showStatus("Đang xác minh quyền và lấy thông tin phát video…");
+      const response = await fetch(target.toString(), {
+        headers: { Accept: "application/json" },
+        cache: "no-store"
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = payload.error || payload.message || ("Playback API HTTP " + response.status);
+        throw new Error(response.status === 403 ? "Quyền phát video chưa được phê duyệt: " + message : message);
+      }
+      const data = payload.data || payload.playback || {};
+      const groups = Array.isArray(data.sources) ? data.sources : [];
+      const sources = groups.flatMap((group) => Array.isArray(group?.episodes)
+        ? group.episodes.map((episode) => ({
+            ...episode,
+            name: episode.name || group.name || "Video",
+            type: /\.m3u8(?:$|\?)/i.test(String(episode.url || "")) ? "hls" : "mp4"
+          }))
+        : [group]);
+      if (!sources.some((source) => typeof source?.url === "string" && /^https:\/\//i.test(source.url))) {
+        throw new Error("API không trả về URL HTTPS được phép phát.");
+      }
+      playable = { ...video, sources };
+    }
+    playFeaturedVideo(playable);
+  } catch (error) {
+    showStatus("Không thể phát video: " + (error?.message || "Lỗi không xác định"));
+  }
 }
 
 function showCatalogUnavailable(message) {
@@ -412,7 +562,7 @@ function setFeaturedVideos(items) {
       const url = typeof source === "string" ? source : source?.url || source?.src || source?.file || "";
       return typeof url === "string" && isHttpUrl(url);
     });
-    return hasDirectUrl || hasSourceUrl;
+    return hasDirectUrl || hasSourceUrl || Boolean(video.playbackEndpoint);
   });
   featuredVideos = playableItems;
   featuredVideos.sort((a, b) => (b.trendingScore - a.trendingScore) || (b.views - a.views) || (b.playCount - a.playCount) || (Number(b.year || 0) - Number(a.year || 0)));
@@ -426,7 +576,7 @@ function setFeaturedVideos(items) {
 }
 
 function openDetail(video) {
-  detail.innerHTML = '<div class="detail-inner"><img alt=""><div><p class="eyebrow"></p><h2></h2><p class="description"></p><p class="meta"></p><p class="detail-source"></p><a class="primary-link watch-link" hidden>PHÁT VIDEO <span>↗</span></a></div></div>';
+  detail.innerHTML = '<div class="detail-inner"><img alt=""><div><p class="eyebrow"></p><h2></h2><p class="description"></p><p class="meta"></p><p class="detail-source"></p><button class="primary-button detail-play" type="button" hidden>PHÁT VIDEO</button><a class="primary-link watch-link" hidden>XEM HỒ SƠ NGUỒN <span>↗</span></a></div></div>';
   const img = detail.querySelector("img");
   img.src = video.poster || "./poster-fallback.svg";
   img.alt = video.title;
@@ -439,9 +589,31 @@ function openDetail(video) {
   if (video.apiManaged && video.playbackRightsApproved !== true) {
     detail.querySelector(".detail-source").textContent += " · Chỉ hiển thị metadata; phát bị khóa cho đến khi xác minh quyền phân phối.";
   }
-  if (video.apiManaged && video.sourceId && video.id && video.playbackEnabled === true && video.playbackRightsApproved === true) {
+  const detailExpiry = Date.parse(video.rightsExpiresAt || video.licenseExpiresAt || "");
+  const detailRightsOk = video.rightsVerified === true && video.rightsStatus === "APPROVED" &&
+    Number.isFinite(detailExpiry) && detailExpiry > Date.now() &&
+    video.playbackEnabled === true && video.playbackRightsApproved === true;
+  const detailSources = [...(Array.isArray(video.sources) ? video.sources : []),
+    ...(Array.isArray(video.playbackSources) ? video.playbackSources : []),
+    ...(Array.isArray(video.playback_sources) ? video.playback_sources : [])];
+  const detailHasHttpsSource = [
+    video.videoUrl, video.video_url, video.hlsUrl, video.hls_url,
+    video.playbackUrl, video.playback_url, ...detailSources.map(source =>
+      typeof source === "string" ? source : source?.url || source?.src || source?.file || "")
+  ].some(url => typeof url === "string" && /^https:\/\//i.test(url));
+  const detailPlay = detail.querySelector(".detail-play");
+  if (detailRightsOk && (detailHasHttpsSource || Boolean(video.playbackEndpoint)) && detailPlay) {
+    detailPlay.hidden = false;
+    detailPlay.addEventListener("click", () => {
+      dialog.close();
+      startVideoPlayback(video);
+      $("#featured-player")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
+  if (video.apiManaged && video.sourceId && video.id) {
     const link = detail.querySelector(".watch-link");
     link.hidden = false;
+    link.textContent = "KIỂM TRA QUYỀN PHÁT ↗";
     link.href = "./watch/source.html?sourceId=" + encodeURIComponent(video.sourceId) + "&vodId=" + encodeURIComponent(video.id);
   }
   dialog.showModal();
@@ -559,9 +731,11 @@ $("#leave-button")?.addEventListener("click", () => { location.href = "https://w
     if (payload.rightsGate?.providerApproved === false) setMenuApiStatus("Nguồn AppleCMS đang chờ phê duyệt quyền.", "warning");
     else setMenuApiStatus("API danh mục đã kết nối · " + categories.length + " danh mục.", "success");
     render();
+    loadProviderStatuses();
   } catch (error) {
     setMenuApiStatus("API DANH MỤC CHƯA KHẢ DỤNG · " + error.message, "error");
     render();
+    loadProviderStatuses();
   }
 })();
 

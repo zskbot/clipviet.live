@@ -2,55 +2,49 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parsePlayUrls, getProviderCategories, listProviderVideos } from "./applecms.js";
 
-const future = "2099-01-01T00:00:00.000Z";
-const providerDb = {
-  prepare(sql) {
-    return {
-      bind() {
-        if (sql.includes("FROM provider_registry")) {
-          return {
-            first: async () => ({
-              provider_status: "APPROVED",
-              rights_holder: "Test rights holder",
-              license_reference: "TEST-LICENSE-001",
-              rights_evidence_url: "https://rights.example/evidence",
-              license_expires_at: future,
-              connector_status: "APPROVED",
-              playback_mode: "metadata_only",
-              regions_json: '["VN"]'
-            })
-          };
-        }
-        if (sql.includes("FROM provider_content_rights")) {
-          return {
-            all: async () => ({
-              results: [{
-                source_content_id: "7",
-                source_url: "https://api.souavzy.vip/item/7",
-                rights_holder: "Test rights holder",
-                license_reference: "TEST-LICENSE-001",
-                evidence_url: "https://rights.example/item/7",
-                license_expires_at: future,
-                permitted_uses_json: '["metadata_only"]',
-                regions_json: '["VN"]',
-                source_verified: 1,
-                ownership_verified: 1,
-                performer_age_verified: 1,
-                performer_consent_verified: 1
-              }]
-            })
-          };
-        }
-        throw new Error("Unexpected rights registry query");
-      }
-    };
-  }
+const providerApproval = {
+  provider_status: "APPROVED",
+  rights_holder: "ClipViet test fixture",
+  license_reference: "TEST-PROVIDER-LICENSE",
+  rights_evidence_url: "https://rights.example/provider-evidence",
+  license_expires_at: "2099-12-31T23:59:59.000Z",
+  connector_status: "APPROVED",
+  playback_mode: "metadata_only",
+  regions_json: '["VN"]'
 };
 
-const env = {
-  APPLECMS_SOUAVZY_URL: "https://api.souavzy.vip/api.php/provide/vod/",
-  PROVIDER_DB: providerDb
+const contentApproval = {
+  source_content_id: "7",
+  source_url: "https://api.souavzy.vip/source/7",
+  rights_holder: "ClipViet test fixture",
+  license_reference: "TEST-CONTENT-LICENSE-7",
+  evidence_url: "https://rights.example/content/7",
+  license_expires_at: "2099-12-31T23:59:59.000Z",
+  permitted_uses_json: '["metadata_only"]',
+  regions_json: '["VN"]',
+  source_verified: 1,
+  ownership_verified: 1,
+  performer_age_verified: 1,
+  performer_consent_verified: 1
 };
+
+function makeEnv(contentRows = []) {
+  return {
+    APPLECMS_SOUAVZY_URL: "https://api.souavzy.vip/api.php/provide/vod/",
+    PROVIDER_DB: {
+      prepare(sql) {
+        return {
+          bind() {
+            return {
+              first: async () => providerApproval,
+              all: async () => ({ results: sql.includes("provider_content_rights") ? contentRows : [] })
+            };
+          }
+        };
+      }
+    }
+  };
+}
 
 test("AppleCMS parser preserves dollar signs inside playback URLs", () => {
   const lines = parsePlayUrls(
@@ -65,6 +59,8 @@ test("AppleCMS parser preserves dollar signs inside playback URLs", () => {
 });
 
 test("category adapter filters parent categories and keeps leaf categories", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
   globalThis.caches = { default: { match: async () => null, put: async () => {} } };
   globalThis.fetch = async () => new Response(JSON.stringify({
     code: 1,
@@ -75,8 +71,13 @@ test("category adapter filters parent categories and keeps leaf categories", asy
       { type_id: 20, type_pid: 0, type_name: "Standalone" }
     ]
   }), { status: 200, headers: { "content-type": "application/json" } });
-  const categories = await getProviderCategories("souavzy", env);
-  assert.deepEqual(categories.map(item => item.id), [11, 12, 20]);
+  try {
+    const categories = await getProviderCategories("souavzy", makeEnv());
+    assert.deepEqual(categories.map(item => item.id), [11, 12, 20]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  }
 });
 
 test("list adapter exposes only records with approved metadata-only rights", async () => {
@@ -89,6 +90,18 @@ test("list adapter exposes only records with approved metadata-only rights", asy
       vod_pic: "https://img.example/poster.jpg",
       vod_content: "",
       vod_blurb: "Fallback",
+test("list adapter respects approved registry pagination and never returns unapproved playback URLs", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  globalThis.caches = { default: { match: async () => null, put: async () => {} } };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    code: 1,
+    list: [{
+      vod_id: 7,
+      vod_name: "Approved metadata sample",
+      vod_pic: "https://img.example/poster.jpg",
+      vod_content: "",
+      vod_blurb: "Fallback description",
       vod_play_from: "HD",
       vod_play_url: "Episode$https://cdn.example/index.m3u8"
     }]

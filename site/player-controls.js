@@ -11,7 +11,7 @@ const qualitySelect = $("#player-quality");
 const qualityLabel = $("#player-quality-label");
 const resolutionLabel = $("#player-resolution-label");
 const settingsNote = $("#player-settings-note");
-const hlsScriptUrl = "https://cdn.jsdelivr.net/npm/hls.js@1";
+const hlsScriptUrls = ["https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js", "https://unpkg.com/hls.js@1/dist/hls.min.js"];
 let hlsEngine = null;
 let scriptPromise = null;
 let activeVideo = null;
@@ -60,7 +60,7 @@ function playApiVideo(video, videoId) {
     player.hidden = true;
   }
   if (image) image.hidden = true;
-  if (playButton) playButton.hidden = true;
+  if (playButton) playButton.hidden = false;
   if (settingsToggle) settingsToggle.disabled = true;
   resetQualityOptions("API.video player");
   setResolution(0, 0);
@@ -78,8 +78,9 @@ function playApiVideo(video, videoId) {
   loadApiVideoSdk().then((PlayerSdk) => {
     if (!apiVideoHost || activeVideo !== video) return;
     apiVideoPlayer = new PlayerSdk(apiVideoHost, { id: videoId, autoplay: false, muted: false, hotkeys: true });
-    apiVideoPlayer.addEventListener("ready", () => setStatus("api.video player đã sẵn sàng. Nhấn Play trong trình phát."));
+    apiVideoPlayer.addEventListener("ready", () => { if (playButton) playButton.hidden = true; setStatus("api.video player đã sẵn sàng. Nhấn Play trong trình phát."); });
     apiVideoPlayer.addEventListener("error", () => {
+      if (playButton) playButton.hidden = false;
       setStatus("api.video không thể phát video này. Kiểm tra videoId, trạng thái video và quyền truy cập.");
       setFallback(video.originalUrl || video.sourceUrl || "");
     });
@@ -92,6 +93,13 @@ function playApiVideo(video, videoId) {
 const imageDefaults = { brightness: 100, contrast: 100, saturation: 100 };
 const imageSettings = { ...imageDefaults };
 
+function isPlaybackAuthorized(video) {
+  const expiry = Date.parse(video?.rightsExpiresAt || video?.licenseExpiresAt || "");
+  return video?.rightsVerified === true && video?.rightsStatus === "APPROVED" &&
+    Number.isFinite(expiry) && expiry > Date.now() &&
+    video?.playbackEnabled === true && video?.playbackRightsApproved === true;
+}
+
 function setStatus(message, show = true) {
   if (!status) return;
   status.textContent = message;
@@ -99,7 +107,8 @@ function setStatus(message, show = true) {
 }
 function setFallback(url) {
   if (!fallback) return;
-  const target = url || activeVideo?.originalUrl || activeVideo?.original_url || activeVideo?.sourceUrl || activeVideo?.source_url || "";
+  const candidate = url || activeVideo?.originalUrl || activeVideo?.original_url || activeVideo?.sourceUrl || activeVideo?.source_url || "";
+  const target = isPlaybackAuthorized(activeVideo) ? candidate : "";
   fallback.href = target || "#";
   fallback.hidden = !target;
 }
@@ -185,14 +194,24 @@ function getSource(video) {
 function loadHlsLibrary() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (scriptPromise) return scriptPromise;
-  scriptPromise = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = hlsScriptUrl;
-    script.crossOrigin = "anonymous";
-    script.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error("Không khởi tạo được HLS.js"));
-    script.onerror = () => reject(new Error("Không tải được bộ giải mã HLS"));
-    document.head.append(script);
-  });
+  scriptPromise = (async () => {
+    let lastError;
+    for (const src of hlsScriptUrls) {
+      try {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = src;
+          script.crossOrigin = "anonymous";
+          script.onload = () => window.Hls ? resolve() : reject(new Error("HLS.js tải xong nhưng không khởi tạo được"));
+          script.onerror = () => reject(new Error("Không tải được HLS.js từ " + new URL(src).hostname));
+          document.head.append(script);
+        });
+        if (window.Hls) return window.Hls;
+      } catch (error) { lastError = error; }
+    }
+    scriptPromise = null;
+    throw lastError || new Error("Không tải được bộ giải mã HLS từ các CDN dự phòng");
+  })();
   return scriptPromise;
 }
 function showPlayer() {
@@ -207,16 +226,30 @@ function showFeaturedPlayOverlay(message) {
   if (message) setStatus(message);
 }
 function handlePlayFailure(error) {
+  if (playButton) playButton.hidden = false;
   setStatus(error?.name === "NotAllowedError"
     ? "Trình duyệt yêu cầu thao tác Play trên thanh điều khiển video."
     : "Không thể bắt đầu phát. Kiểm tra kết nối hoặc mở video gốc.");
   setFallback(activeVideo?.originalUrl || activeVideo?.sourceUrl);
 }
 function attemptPlayback() {
-  const attempt = player?.play();
+  if (!player || !activeVideo) return;
+  const attempt = player.play();
   if (attempt && typeof attempt.catch === "function") attempt.catch(handlePlayFailure);
 }
+function requiresManualSafariPlay() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent) && Boolean(player?.canPlayType("application/vnd.apple.mpegurl"));
+}
+function startPlaybackWhenReady() {
+  if (requiresManualSafariPlay()) {
+    if (playButton) playButton.hidden = false;
+    setStatus("Video đã sẵn sàng. Chạm XEM NGAY để phát trên Safari iPhone.");
+    return;
+  }
+  attemptPlayback();
+}
 function onMediaError() {
+  if (playButton) playButton.hidden = false;
   setStatus("Không thể tải luồng video. Nguồn có thể lỗi, bị giới hạn CORS hoặc không hỗ trợ định dạng.");
   setFallback(activeVideo?.originalUrl || activeVideo?.sourceUrl);
 }
@@ -224,7 +257,7 @@ function playFeaturedVideo(video) {
   if (!player || !video) return;
   const apiVideoId = getApiVideoId(video);
   if (apiVideoId) {
-    if (video.playbackEnabled !== true || video.playbackRightsApproved !== true) {
+    if (!isPlaybackAuthorized(video)) {
       destroyHls();
       destroyApiVideoPlayer();
       if (player) {
@@ -238,6 +271,17 @@ function playFeaturedVideo(video) {
       return;
     }
     playApiVideo(video, apiVideoId);
+    return;
+  }
+  if (!isPlaybackAuthorized(video)) {
+    destroyHls();
+    destroyApiVideoPlayer();
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    activeVideo = video;
+    setStatus("Video đang bị khóa: quyền phát chưa được xác minh hoặc đã hết hạn.");
+    setFallback("");
     return;
   }
   destroyApiVideoPlayer();
@@ -271,6 +315,8 @@ function playFeaturedVideo(video) {
         resetQualityOptions("Tự động · Safari");
         if (settingsNote) settingsNote.textContent = "Safari iPhone tự chọn chất lượng HLS theo băng thông và khả năng thiết bị. Chế độ chọn độ phân giải thủ công phụ thuộc hỗ trợ của trình duyệt.";
         showFeaturedPlayOverlay("Luồng HLS đã sẵn sàng. Chạm XEM NGAY hoặc Play trên video.");
+        setStatus("Đã nạp luồng HLS.");
+        startPlaybackWhenReady();
       }, { once: true });
       return;
     }
@@ -298,7 +344,8 @@ function playFeaturedVideo(video) {
         setHlsQualityLevels(levels);
         const highest = levels.reduce((best, level) => Math.max(best, level.height || 0), 0);
         if (settingsNote) settingsNote.textContent = "Nguồn có các mức chất lượng đến " + (highest || "—") + "p. Auto tự điều chỉnh theo băng thông, kích thước màn hình và khả năng giải mã.";
-        showFeaturedPlayOverlay("HLS Adaptive đã sẵn sàng. Chạm XEM NGAY để bắt đầu phát.");
+        setStatus("Đã nạp luồng thích ứng.");
+        startPlaybackWhenReady();
       });
       hlsEngine.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
         const level = hlsEngine.levels[data.level];
@@ -307,10 +354,23 @@ function playFeaturedVideo(video) {
           if (qualityLabel) qualityLabel.textContent = "CHẤT LƯỢNG: " + (data.level < 0 ? "AUTO" : level.height + "p");
         }
       });
+      let networkRecoveryAttempts = 0;
+      let mediaRecoveryAttempts = 0;
       hlsEngine.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hlsEngine.recoverMediaError();
-        else onMediaError();
+        if (!data.fatal || !hlsEngine) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 2) {
+          networkRecoveryAttempts += 1;
+          setStatus("Kết nối HLS bị gián đoạn. Đang thử kết nối lại (" + networkRecoveryAttempts + "/2)…");
+          hlsEngine.startLoad();
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 2) {
+          mediaRecoveryAttempts += 1;
+          setStatus("Đang khôi phục bộ giải mã video…");
+          hlsEngine.recoverMediaError();
+          return;
+        }
+        onMediaError();
       });
       hlsEngine.attachMedia(player);
     }).catch((error) => {
